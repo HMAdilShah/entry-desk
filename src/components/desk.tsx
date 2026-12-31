@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -49,6 +49,7 @@ import {
 const STATUSES: PlanStatus[] = ["planned", "active", "closed", "cancelled"];
 const MAX_REFRESH_CONCURRENCY = 8;
 const HISTORY_DAYS = 5;
+const STATUS_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 type RefreshedQuote = {
   price: number;
@@ -165,11 +166,17 @@ export function Desk() {
   const [error, setError] = useState("");
   const [tab, setTab] = useState("today");
   const [pairStatusFilter, setPairStatusFilter] = useState("All");
+  const [statusClock, setStatusClock] = useState(() => Date.now());
   const [quotes, setQuotes] = useState<Record<string, RefreshedQuote>>({});
   const [alerts, setAlerts] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState("");
   const [lastRefreshed, setLastRefreshed] = useState("");
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setStatusClock(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const bySymbol = useMemo(() => {
     const map = new Map<string, MarketSymbol>();
@@ -308,12 +315,10 @@ export function Desk() {
 
   function togglePairStatus(symbol: string) {
     const next = { ...pairStatuses };
-    if (next[symbol]) {
-      delete next[symbol];
-    } else {
-      next[symbol] = new Date().toISOString();
-    }
+    const now = new Date();
+    next[symbol] = now.toISOString();
     savePairStatuses(next);
+    setStatusClock(now.getTime());
   }
 
   async function refreshPrices() {
@@ -430,11 +435,13 @@ export function Desk() {
 
   const selected = bySymbol.get(draft.symbol);
   const statusRows = board.filter((row) => {
-    if (pairStatusFilter === "Updated today") {
-      return pairStatuses[row.symbol]?.slice(0, 10) === today;
+    const updatedAt = pairStatuses[row.symbol] ? Date.parse(pairStatuses[row.symbol]) : 0;
+    const recentlyUpdated = updatedAt > 0 && statusClock - updatedAt < STATUS_REFRESH_INTERVAL_MS;
+    if (pairStatusFilter === "Updated in last 4 hours") {
+      return recentlyUpdated;
     }
-    if (pairStatusFilter === "Not updated") {
-      return pairStatuses[row.symbol]?.slice(0, 10) !== today;
+    if (pairStatusFilter === "Ready to update") {
+      return !recentlyUpdated;
     }
     return true;
   });
@@ -636,40 +643,66 @@ export function Desk() {
         <TabsContent value="pair-status" className="space-y-4 pt-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Track which pairs you updated in Exness. This status is saved in this browser; it does not sync or change anything in Exness.
+              Track which pairs you updated in Exness. Each pair is ready to update again after four hours. Status is saved in this browser only.
             </p>
             <FilterSelect
               value={pairStatusFilter}
               onChange={setPairStatusFilter}
-              options={["All", "Not updated", "Updated today"]}
+              options={["All", "Ready to update", "Updated in last 4 hours"]}
               label="Pair status"
             />
           </div>
           <div className="grid gap-2">
             {statusRows.map((row) => {
               const updatedAt = pairStatuses[row.symbol];
-              const updatedToday = updatedAt?.slice(0, 10) === today;
+              const updatedTime = updatedAt ? Date.parse(updatedAt) : 0;
+              const elapsed = updatedTime ? statusClock - updatedTime : STATUS_REFRESH_INTERVAL_MS;
+              const recentlyUpdated = updatedTime > 0 && elapsed < STATUS_REFRESH_INTERVAL_MS;
+              const remainingMs = Math.max(0, STATUS_REFRESH_INTERVAL_MS - elapsed);
+              const remainingMinutes = Math.ceil(remainingMs / 60_000);
+              const remainingLabel = `${Math.floor(remainingMinutes / 60)}h ${remainingMinutes % 60}m`;
+              const signalText = row.action
+                ? `${row.action.side} signal · Entry ${row.action.entry} · Stop ${row.action.stop} · Targets ${row.action.targets}`
+                : row.signal === "BUY" || row.signal === "SELL"
+                  ? `${row.signal} signal`
+                  : row.signal;
               return (
                 <Card key={row.symbol}>
                   <CardContent className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div>
+                    <div className="space-y-1">
                       <p className="font-medium">{row.symbol}</p>
                       <p className="text-xs text-muted-foreground">
-                        {row.group} · {formatPrice(row.price)}
-                        {updatedToday && updatedAt
-                          ? ` · Updated ${new Date(updatedAt).toLocaleTimeString()}`
+                        {row.group} · Price {formatPrice(row.price)}
+                      </p>
+                      <Badge variant={row.action ? "default" : "secondary"}>{row.signal}</Badge>
+                      <p className="text-sm">{signalText}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {recentlyUpdated && updatedAt
+                          ? `Updated ${new Date(updatedAt).toLocaleString()} · Ready again in ${remainingLabel}`
                           : updatedAt
-                            ? ` · Last updated ${new Date(updatedAt).toLocaleDateString()}`
-                            : " · Not updated"}
+                            ? `Last updated ${new Date(updatedAt).toLocaleString()} · Ready to update`
+                            : "Ready to update"}
                       </p>
                     </div>
-                    <Button
-                      size="sm"
-                      variant={updatedToday ? "outline" : "default"}
-                      onClick={() => togglePairStatus(row.symbol)}
-                    >
-                      {updatedToday ? "Mark not updated" : "Mark updated"}
-                    </Button>
+                    <div className="flex shrink-0 gap-2">
+                      <Button
+                        size="sm"
+                        variant={recentlyUpdated ? "outline" : "default"}
+                        disabled={recentlyUpdated}
+                        onClick={() => togglePairStatus(row.symbol)}
+                      >
+                        {recentlyUpdated ? `Ready in ${remainingLabel}` : "Mark updated"}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Delete ${row.symbol} from the list`}
+                        title={`Delete ${row.symbol} from the list`}
+                        onClick={() => hideSymbol(row.symbol)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
                   </CardContent>
                 </Card>
               );
