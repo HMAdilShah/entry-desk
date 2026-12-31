@@ -29,12 +29,16 @@ import {
   formatPrice,
   getHiddenSymbolsServerSnapshot,
   getHiddenSymbolsSnapshot,
+  getPairStatusesServerSnapshot,
+  getPairStatusesSnapshot,
   getPlansServerSnapshot,
   getPlansSnapshot,
   rewardRisk,
   saveHiddenSymbols,
+  savePairStatuses,
   savePlans,
   subscribeHiddenSymbols,
+  subscribePairStatuses,
   subscribePlans,
   todayIso,
   type Plan,
@@ -146,6 +150,11 @@ export function Desk() {
     getHiddenSymbolsSnapshot,
     getHiddenSymbolsServerSnapshot,
   );
+  const pairStatuses = useSyncExternalStore(
+    subscribePairStatuses,
+    getPairStatusesSnapshot,
+    getPairStatusesServerSnapshot,
+  );
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("All");
   const [scope, setScope] = useState("All");
@@ -155,6 +164,7 @@ export function Desk() {
   const [draft, setDraft] = useState<Draft>(emptyDraft());
   const [error, setError] = useState("");
   const [tab, setTab] = useState("today");
+  const [pairStatusFilter, setPairStatusFilter] = useState("All");
   const [quotes, setQuotes] = useState<Record<string, RefreshedQuote>>({});
   const [alerts, setAlerts] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -296,6 +306,16 @@ export function Desk() {
     saveHiddenSymbols(hiddenSymbols.filter((hidden) => hidden !== symbol));
   }
 
+  function togglePairStatus(symbol: string) {
+    const next = { ...pairStatuses };
+    if (next[symbol]) {
+      delete next[symbol];
+    } else {
+      next[symbol] = new Date().toISOString();
+    }
+    savePairStatuses(next);
+  }
+
   async function refreshPrices() {
     if (refreshing) return;
     setRefreshing(true);
@@ -409,6 +429,15 @@ export function Desk() {
   }
 
   const selected = bySymbol.get(draft.symbol);
+  const statusRows = board.filter((row) => {
+    if (pairStatusFilter === "Updated today") {
+      return pairStatuses[row.symbol]?.slice(0, 10) === today;
+    }
+    if (pairStatusFilter === "Not updated") {
+      return pairStatuses[row.symbol]?.slice(0, 10) !== today;
+    }
+    return true;
+  });
 
   return (
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-6 md:px-6">
@@ -459,6 +488,7 @@ export function Desk() {
         <TabsList>
           <TabsTrigger value="today">Today</TabsTrigger>
           <TabsTrigger value="board">Board</TabsTrigger>
+          <TabsTrigger value="pair-status">Status only</TabsTrigger>
           <TabsTrigger value="plans">Plans</TabsTrigger>
         </TabsList>
 
@@ -599,6 +629,53 @@ export function Desk() {
             </table>
             {board.length === 0 ? (
               <p className="px-3 py-6 text-sm text-muted-foreground">No symbols match that search.</p>
+            ) : null}
+          </div>
+        </TabsContent>
+
+        <TabsContent value="pair-status" className="space-y-4 pt-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="max-w-2xl text-sm text-muted-foreground">
+              Track which pairs you updated in Exness. This status is saved in this browser; it does not sync or change anything in Exness.
+            </p>
+            <FilterSelect
+              value={pairStatusFilter}
+              onChange={setPairStatusFilter}
+              options={["All", "Not updated", "Updated today"]}
+              label="Pair status"
+            />
+          </div>
+          <div className="grid gap-2">
+            {statusRows.map((row) => {
+              const updatedAt = pairStatuses[row.symbol];
+              const updatedToday = updatedAt?.slice(0, 10) === today;
+              return (
+                <Card key={row.symbol}>
+                  <CardContent className="flex flex-col gap-3 pt-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="font-medium">{row.symbol}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {row.group} · {formatPrice(row.price)}
+                        {updatedToday && updatedAt
+                          ? ` · Updated ${new Date(updatedAt).toLocaleTimeString()}`
+                          : updatedAt
+                            ? ` · Last updated ${new Date(updatedAt).toLocaleDateString()}`
+                            : " · Not updated"}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant={updatedToday ? "outline" : "default"}
+                      onClick={() => togglePairStatus(row.symbol)}
+                    >
+                      {updatedToday ? "Mark not updated" : "Mark updated"}
+                    </Button>
+                  </CardContent>
+                </Card>
+              );
+            })}
+            {statusRows.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No pairs match this status filter.</p>
             ) : null}
           </div>
         </TabsContent>

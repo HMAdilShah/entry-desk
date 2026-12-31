@@ -30,14 +30,19 @@ export type Plan = {
 
 const KEY = "entry-desk-plans-v1";
 const HIDDEN_SYMBOLS_KEY = "entry-desk-hidden-symbols-v1";
+const PAIR_STATUS_KEY = "entry-desk-pair-status-v1";
 const listeners = new Set<() => void>();
 const hiddenSymbolListeners = new Set<() => void>();
+const pairStatusListeners = new Set<() => void>();
 const EMPTY_PLANS: Plan[] = [];
 const EMPTY_HIDDEN_SYMBOLS: string[] = [];
+const EMPTY_PAIR_STATUSES: Record<string, string> = {};
 let cachedRaw = "";
 let cachedPlans: Plan[] = EMPTY_PLANS;
 let cachedHiddenRaw = "";
 let cachedHiddenSymbols: string[] = EMPTY_HIDDEN_SYMBOLS;
+let cachedPairStatusRaw = "";
+let cachedPairStatuses = EMPTY_PAIR_STATUSES;
 
 function parsePlans(raw: string | null): Plan[] {
   if (!raw) return [];
@@ -107,6 +112,43 @@ export function saveHiddenSymbols(symbols: string[]) {
   cachedHiddenRaw = raw;
   cachedHiddenSymbols = JSON.parse(raw) as string[];
   hiddenSymbolListeners.forEach((listener) => listener());
+}
+
+export function subscribePairStatuses(listener: () => void) {
+  pairStatusListeners.add(listener);
+  return () => pairStatusListeners.delete(listener);
+}
+
+export function getPairStatusesSnapshot(): Record<string, string> {
+  const raw = window.localStorage.getItem(PAIR_STATUS_KEY) ?? "";
+  if (raw !== cachedPairStatusRaw) {
+    cachedPairStatusRaw = raw;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      cachedPairStatuses =
+        parsed != null &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        Object.values(parsed).every((updatedAt) => typeof updatedAt === "string")
+          ? (parsed as Record<string, string>)
+          : EMPTY_PAIR_STATUSES;
+    } catch {
+      cachedPairStatuses = EMPTY_PAIR_STATUSES;
+    }
+  }
+  return cachedPairStatuses;
+}
+
+export function getPairStatusesServerSnapshot(): Record<string, string> {
+  return EMPTY_PAIR_STATUSES;
+}
+
+export function savePairStatuses(statuses: Record<string, string>) {
+  const raw = JSON.stringify(statuses);
+  window.localStorage.setItem(PAIR_STATUS_KEY, raw);
+  cachedPairStatusRaw = raw;
+  cachedPairStatuses = statuses;
+  pairStatusListeners.forEach((listener) => listener());
 }
 
 export function todayIso() {
