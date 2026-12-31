@@ -29,10 +29,15 @@ export type Plan = {
 };
 
 const KEY = "entry-desk-plans-v1";
+const HIDDEN_SYMBOLS_KEY = "entry-desk-hidden-symbols-v1";
 const listeners = new Set<() => void>();
+const hiddenSymbolListeners = new Set<() => void>();
 const EMPTY_PLANS: Plan[] = [];
+const EMPTY_HIDDEN_SYMBOLS: string[] = [];
 let cachedRaw = "";
 let cachedPlans: Plan[] = EMPTY_PLANS;
+let cachedHiddenRaw = "";
+let cachedHiddenSymbols: string[] = EMPTY_HIDDEN_SYMBOLS;
 
 function parsePlans(raw: string | null): Plan[] {
   if (!raw) return [];
@@ -68,6 +73,40 @@ export function savePlans(plans: Plan[]) {
   cachedRaw = raw;
   cachedPlans = plans;
   listeners.forEach((listener) => listener());
+}
+
+export function subscribeHiddenSymbols(listener: () => void) {
+  hiddenSymbolListeners.add(listener);
+  return () => hiddenSymbolListeners.delete(listener);
+}
+
+export function getHiddenSymbolsSnapshot(): string[] {
+  const raw = window.localStorage.getItem(HIDDEN_SYMBOLS_KEY) ?? "";
+  if (raw !== cachedHiddenRaw) {
+    cachedHiddenRaw = raw;
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      cachedHiddenSymbols =
+        Array.isArray(parsed) && parsed.every((symbol) => typeof symbol === "string")
+          ? parsed
+          : EMPTY_HIDDEN_SYMBOLS;
+    } catch {
+      cachedHiddenSymbols = EMPTY_HIDDEN_SYMBOLS;
+    }
+  }
+  return cachedHiddenSymbols;
+}
+
+export function getHiddenSymbolsServerSnapshot(): string[] {
+  return EMPTY_HIDDEN_SYMBOLS;
+}
+
+export function saveHiddenSymbols(symbols: string[]) {
+  const raw = JSON.stringify([...new Set(symbols)]);
+  window.localStorage.setItem(HIDDEN_SYMBOLS_KEY, raw);
+  cachedHiddenRaw = raw;
+  cachedHiddenSymbols = JSON.parse(raw) as string[];
+  hiddenSymbolListeners.forEach((listener) => listener());
 }
 
 export function todayIso() {

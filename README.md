@@ -9,6 +9,9 @@ Plans stay in the browser. Each replan keeps the previous entry, stop, targets, 
 - Liquid symbols use the saved price snapshot.
 - Symbols without that feed use the latest daily close.
 - The snapshot is research data for planning. It is not a live order ticket, and the desk does not place trades.
+- Refresh prices requests Yahoo Finance chart data directly from the browser. Provider coverage and availability vary; unsupported or failed symbols are reported.
+- Price alerts are evaluated when prices are refreshed. They flag the five-day low and nearby or crossed levels on open plans.
+- Hidden symbols and plans are saved in this browser.
 
 ## Run locally
 

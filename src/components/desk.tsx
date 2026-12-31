@@ -23,13 +23,18 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { GROUPS, MARKET, type MarketSymbol } from "@/lib/market";
 import {
   formatPrice,
+  getHiddenSymbolsServerSnapshot,
+  getHiddenSymbolsSnapshot,
   getPlansServerSnapshot,
   getPlansSnapshot,
   rewardRisk,
+  saveHiddenSymbols,
   savePlans,
+  subscribeHiddenSymbols,
   subscribePlans,
   todayIso,
   type Plan,
@@ -38,6 +43,40 @@ import {
 } from "@/lib/plans";
 
 const STATUSES: PlanStatus[] = ["planned", "active", "closed", "cancelled"];
+const MAX_REFRESH_CONCURRENCY = 8;
+const HISTORY_DAYS = 5;
+
+type RefreshedQuote = {
+  price: number;
+  fiveDayLow: number;
+  asOf: string;
+};
+
+function yahooSymbol(symbol: string, group: string) {
+  if (group === "Majors" || group === "Crosses") return `${symbol}=X`;
+  if (group === "Metals") return symbol === "XAUUSD" ? "GC=F" : "SI=F";
+  if (group === "Energies") {
+    return symbol === "USOIL" ? "CL=F" : symbol === "UKOIL" ? "BZ=F" : "NG=F";
+  }
+  if (group === "Indices") {
+    const indices: Record<string, string> = {
+      US500: "^GSPC",
+      US30: "^DJI",
+      USTEC: "^NDX",
+      DE30: "^GDAXI",
+      UK100: "^FTSE",
+      FR40: "^FCHI",
+      STOXX50: "^STOXX50E",
+      JP225: "^N225",
+      HK50: "^HSI",
+      AUS200: "^AXJO",
+    };
+    return indices[symbol] ?? symbol;
+  }
+  if (group === "Crypto") return `${symbol.slice(0, -3)}-${symbol.slice(-3)}`;
+  if (symbol === "SPCX" || symbol === "ANT") return null;
+  return symbol;
+}
 
 type Draft = {
   symbol: string;
@@ -102,6 +141,11 @@ function parseDraft(draft: Draft) {
 
 export function Desk() {
   const plans = useSyncExternalStore(subscribePlans, getPlansSnapshot, getPlansServerSnapshot);
+  const hiddenSymbols = useSyncExternalStore(
+    subscribeHiddenSymbols,
+    getHiddenSymbolsSnapshot,
+    getHiddenSymbolsServerSnapshot,
+  );
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("All");
   const [scope, setScope] = useState("All");
@@ -111,24 +155,40 @@ export function Desk() {
   const [draft, setDraft] = useState<Draft>(emptyDraft());
   const [error, setError] = useState("");
   const [tab, setTab] = useState("today");
+  const [quotes, setQuotes] = useState<Record<string, RefreshedQuote>>({});
+  const [alerts, setAlerts] = useState<string[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshMessage, setRefreshMessage] = useState("");
+  const [lastRefreshed, setLastRefreshed] = useState("");
 
   const bySymbol = useMemo(() => {
     const map = new Map<string, MarketSymbol>();
-    for (const row of MARKET.symbols) map.set(row.symbol, row);
+    for (const row of MARKET.symbols) {
+      const quote = quotes[row.symbol];
+      map.set(row.symbol, quote ? { ...row, price: quote.price, source: "Yahoo Finance" } : row);
+    }
     return map;
-  }, []);
+  }, [quotes]);
 
   const board = useMemo(() => {
     const q = query.trim().toUpperCase();
     return MARKET.symbols.filter((row) => {
+      if (hiddenSymbols.includes(row.symbol)) return false;
       if (q && !row.symbol.includes(q)) return false;
       if (group !== "All" && row.group !== group) return false;
       if (scope === "Top 19" && !row.top19) return false;
       if (scope === "Action now" && !row.action) return false;
       if (scope === "Planned" && !plans.some((p) => p.symbol === row.symbol && (p.status === "planned" || p.status === "active"))) return false;
       return true;
+    }).map((row) => {
+      const quote = quotes[row.symbol];
+      return quote ? { ...row, price: quote.price, asOf: quote.asOf, source: "Yahoo Finance" } : row;
     });
-  }, [group, plans, query, scope]);
+  }, [group, hiddenSymbols, plans, query, quotes, scope]);
+  const hiddenRows = useMemo(
+    () => MARKET.symbols.filter((row) => hiddenSymbols.includes(row.symbol)),
+    [hiddenSymbols],
+  );
 
   const today = todayIso();
   const todayPlans = plans.filter((p) => p.planDate === today && p.status !== "cancelled");
@@ -228,28 +288,124 @@ export function Desk() {
     );
   }
 
-  function exportPlans() {
-    const blob = new Blob([JSON.stringify(plans, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `entry-plans-${today}.json`;
-    link.click();
-    URL.revokeObjectURL(url);
+  function hideSymbol(symbol: string) {
+    saveHiddenSymbols([...hiddenSymbols, symbol]);
   }
 
-  function importPlans(file: File) {
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result)) as Plan[];
-        if (!Array.isArray(parsed)) throw new Error("bad");
-        savePlans(parsed);
-      } catch {
-        setError("That file is not an entry-plan export.");
+  function restoreSymbol(symbol: string) {
+    saveHiddenSymbols(hiddenSymbols.filter((hidden) => hidden !== symbol));
+  }
+
+  async function refreshPrices() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setRefreshMessage("");
+    const supported = MARKET.symbols.flatMap((row) => {
+      const ticker = yahooSymbol(row.symbol, row.group);
+      return ticker ? [{ row, ticker }] : [];
+    });
+    const updated: Record<string, RefreshedQuote> = {};
+    const failures: string[] = [];
+    let cursor = 0;
+
+    async function worker() {
+      while (cursor < supported.length) {
+        const item = supported[cursor++];
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 12000);
+        try {
+          const url = new URL(
+            `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(item.ticker)}`,
+          );
+          url.searchParams.set("range", "1mo");
+          url.searchParams.set("interval", "1d");
+          const response = await fetch(url, { signal: controller.signal });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const payload = (await response.json()) as {
+            chart?: {
+              error?: { description?: string } | null;
+              result?: Array<{
+                meta?: { regularMarketPrice?: number; regularMarketTime?: number };
+                timestamp?: number[];
+                indicators?: {
+                  quote?: Array<{ close?: Array<number | null>; low?: Array<number | null> }>;
+                };
+              }> | null;
+            };
+          };
+          const result = payload.chart?.result?.[0];
+          const quote = result?.indicators?.quote?.[0];
+          const lows = (quote?.low ?? []).filter(
+            (value): value is number => typeof value === "number" && Number.isFinite(value),
+          );
+          const closes = (quote?.close ?? []).filter(
+            (value): value is number => typeof value === "number" && Number.isFinite(value),
+          );
+          const price = result?.meta?.regularMarketPrice ?? closes.at(-1);
+          if (payload.chart?.error || typeof price !== "number" || lows.length === 0) {
+            throw new Error(payload.chart?.error?.description ?? "No recent price history");
+          }
+          const timestamps = result?.timestamp ?? [];
+          updated[item.row.symbol] = {
+            price,
+            fiveDayLow: Math.min(...lows.slice(-HISTORY_DAYS)),
+            asOf: timestamps.length ? new Date(timestamps.at(-1)! * 1000).toISOString() : new Date().toISOString(),
+          };
+        } catch (cause) {
+          failures.push(`${item.row.symbol}: ${cause instanceof Error ? cause.message : "request failed"}`);
+        } finally {
+          window.clearTimeout(timeout);
+        }
       }
-    };
-    reader.readAsText(file);
+    }
+
+    await Promise.all(
+      Array.from({ length: Math.min(MAX_REFRESH_CONCURRENCY, supported.length) }, () => worker()),
+    );
+
+    const nextAlerts: string[] = [];
+    for (const row of MARKET.symbols) {
+      const quote = updated[row.symbol];
+      if (!quote) continue;
+      if (quote.price <= quote.fiveDayLow * 1.001) {
+        nextAlerts.push(`${row.symbol} is at or near its 5-day low (${formatPrice(quote.fiveDayLow)}).`);
+      }
+      const activePlans = plans.filter(
+        (plan) => plan.symbol === row.symbol && (plan.status === "planned" || plan.status === "active"),
+      );
+      for (const plan of activePlans) {
+        const previousPrice = quotes[row.symbol]?.price;
+        const levels = [
+          ["entry", plan.entry],
+          ["stop", plan.stop],
+          ["target 1", plan.target1],
+          ["target 2", plan.target2],
+        ] as const;
+        for (const [label, level] of levels) {
+          const crossed =
+            previousPrice != null &&
+            ((previousPrice < level && quote.price >= level) ||
+              (previousPrice > level && quote.price <= level));
+          const near = Math.abs(quote.price - level) / level <= 0.001;
+          if (crossed || near) {
+            nextAlerts.push(
+              `${row.symbol} ${crossed ? "crossed" : "is near"} your ${label} level (${formatPrice(level)}).`,
+            );
+          }
+        }
+      }
+    }
+    if (Object.keys(updated).length) {
+      setQuotes((current) => ({ ...current, ...updated }));
+      setLastRefreshed(new Date().toLocaleString());
+    }
+    setAlerts(nextAlerts);
+    setRefreshMessage(
+      `${Object.keys(updated).length} of ${MARKET.symbols.length} symbols refreshed.${
+        failures.length ? ` ${failures.length} unavailable, including ${failures.slice(0, 3).join("; ")}.` : ""
+      }${supported.length < MARKET.symbols.length ? " SPCX and ANT are not covered by this public quote source." : ""}`,
+    );
+    setRefreshing(false);
   }
 
   const selected = bySymbol.get(draft.symbol);
@@ -262,27 +418,15 @@ export function Desk() {
           <h1 className="text-3xl font-semibold tracking-tight">Entry Desk</h1>
           <p className="max-w-2xl text-sm text-muted-foreground">
             Plan a new entry or replan an earlier one on any of the {MARKET.symbols.length} focus symbols.
-            Plans stay in this browser. Export them if you want a copy.
+            Plans and your symbol list stay in this browser.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => openNew()}>Plan entry</Button>
-          <Button variant="outline" onClick={exportPlans} disabled={!plans.length}>
-            Export
+          <Button variant="outline" onClick={refreshPrices} disabled={refreshing}>
+            <RefreshCw className={refreshing ? "animate-spin" : ""} />
+            {refreshing ? "Refreshing…" : "Refresh prices"}
           </Button>
-          <label className="inline-flex h-8 cursor-pointer items-center rounded-lg border border-border px-2.5 text-sm">
-            Import
-            <input
-              type="file"
-              accept="application/json"
-              className="sr-only"
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) importPlans(file);
-                event.target.value = "";
-              }}
-            />
-          </label>
         </div>
       </header>
 
@@ -290,10 +434,26 @@ export function Desk() {
         <Stat label="Open plans" value={String(openPlans.length)} />
         <Stat label="Dated today" value={String(todayPlans.length)} />
         <Stat label="Action snapshot" value={String(MARKET.symbols.filter((s) => s.action).length)} />
-        <Stat label="Symbols" value={String(MARKET.symbols.length)} />
+        <Stat label="Symbols shown" value={String(MARKET.symbols.length - hiddenSymbols.length)} />
       </div>
 
       <p className="text-xs text-muted-foreground">{MARKET.note}</p>
+      <div className="space-y-1" aria-live="polite">
+        {lastRefreshed ? (
+          <p className="text-xs text-muted-foreground">Prices last refreshed {lastRefreshed}. Source: Yahoo Finance public chart data.</p>
+        ) : null}
+        {refreshMessage ? <p className="text-xs text-muted-foreground">{refreshMessage}</p> : null}
+      </div>
+      {alerts.length ? (
+        <Card role="status" aria-live="polite">
+          <CardHeader>
+            <CardTitle className="text-base">Price alerts</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-1">
+            {alerts.map((alert) => <p key={alert} className="text-sm">{alert}</p>)}
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
@@ -315,6 +475,19 @@ export function Desk() {
         </TabsContent>
 
         <TabsContent value="board" className="space-y-4 pt-4">
+          {hiddenRows.length ? (
+            <details className="rounded-xl border p-3">
+              <summary className="cursor-pointer text-sm font-medium">Hidden symbols ({hiddenRows.length})</summary>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {hiddenRows.map((row) => (
+                  <Button key={row.symbol} size="sm" variant="outline" onClick={() => restoreSymbol(row.symbol)}>
+                    <RotateCcw />
+                    Restore {row.symbol}
+                  </Button>
+                ))}
+              </div>
+            </details>
+          ) : null}
           <div className="grid gap-2 md:grid-cols-[1fr_180px_180px]">
             <Input
               value={query}
@@ -342,6 +515,7 @@ export function Desk() {
                         <p className="text-xs text-muted-foreground">
                           {row.group}
                           {row.top19 ? " · Top 19" : ""}
+                          {quotes[row.symbol] ? ` · Refreshed ${row.asOf.slice(0, 10)}` : ""}
                         </p>
                       </div>
                       <Badge variant={row.action ? "default" : "secondary"}>{row.action ? row.action.side : row.signal}</Badge>
@@ -358,6 +532,9 @@ export function Desk() {
                           Replan
                         </Button>
                       ) : null}
+                      <Button size="sm" variant="ghost" aria-label={`Hide ${row.symbol}`} onClick={() => hideSymbol(row.symbol)}>
+                        <Trash2 />
+                      </Button>
                     </div>
                   </CardContent>
                 </Card>
@@ -388,6 +565,7 @@ export function Desk() {
                         <div className="text-xs text-muted-foreground">
                           {row.group}
                           {row.top19 ? " · Top 19" : ""}
+                          {quotes[row.symbol] ? ` · Refreshed ${row.asOf.slice(0, 10)}` : ""}
                         </div>
                       </td>
                       <td className="px-3 py-2 tabular-nums">{formatPrice(row.price)}</td>
@@ -409,6 +587,9 @@ export function Desk() {
                               Replan
                             </Button>
                           ) : null}
+                          <Button size="sm" variant="ghost" aria-label={`Hide ${row.symbol}`} onClick={() => hideSymbol(row.symbol)}>
+                            <Trash2 />
+                          </Button>
                         </div>
                       </td>
                     </tr>
