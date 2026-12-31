@@ -1,0 +1,91 @@
+export type Side = "BUY" | "SELL";
+export type PlanStatus = "planned" | "active" | "closed" | "cancelled";
+
+export type Revision = {
+  at: string;
+  side: Side;
+  entry: number;
+  stop: number;
+  target1: number;
+  target2: number;
+  note: string;
+};
+
+export type Plan = {
+  id: string;
+  symbol: string;
+  side: Side;
+  entry: number;
+  stop: number;
+  target1: number;
+  target2: number;
+  holdDays: number;
+  note: string;
+  status: PlanStatus;
+  planDate: string;
+  createdAt: string;
+  updatedAt: string;
+  revisions: Revision[];
+};
+
+const KEY = "entry-desk-plans-v1";
+const listeners = new Set<() => void>();
+const EMPTY_PLANS: Plan[] = [];
+let cachedRaw = "";
+let cachedPlans: Plan[] = EMPTY_PLANS;
+
+function parsePlans(raw: string | null): Plan[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as Plan[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function subscribePlans(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getPlansSnapshot(): Plan[] {
+  const raw = window.localStorage.getItem(KEY) ?? "";
+  if (raw !== cachedRaw) {
+    cachedRaw = raw;
+    cachedPlans = parsePlans(raw);
+  }
+  return cachedPlans;
+}
+
+export function getPlansServerSnapshot(): Plan[] {
+  return EMPTY_PLANS;
+}
+
+export function savePlans(plans: Plan[]) {
+  const raw = JSON.stringify(plans);
+  window.localStorage.setItem(KEY, raw);
+  cachedRaw = raw;
+  cachedPlans = plans;
+  listeners.forEach((listener) => listener());
+}
+
+export function todayIso() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function formatPrice(value: number | null | undefined) {
+  if (value == null || Number.isNaN(value)) return "—";
+  if (Math.abs(value) >= 1000) return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  if (Math.abs(value) >= 100) return value.toFixed(2);
+  if (Math.abs(value) >= 10) return value.toFixed(2);
+  if (Math.abs(value) >= 2) return value.toFixed(3);
+  return value.toFixed(4);
+}
+
+export function rewardRisk(plan: Pick<Plan, "side" | "entry" | "stop" | "target1">) {
+  const risk = Math.abs(plan.entry - plan.stop);
+  const reward = Math.abs(plan.target1 - plan.entry);
+  if (!risk) return null;
+  return reward / risk;
+}
