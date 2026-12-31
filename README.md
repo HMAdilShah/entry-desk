@@ -2,7 +2,7 @@
 
 Entry Desk is a personal dashboard for planning daily entries and replanning earlier ones across a 136-symbol focus list: forex majors and crosses, metals, energies, indices, crypto, and stocks.
 
-Plans stay in the browser. Each replan keeps the previous entry, stop, targets, and note. Export and import use a JSON file.
+Plans stay in the browser. Each replan keeps the previous entry, stop, targets, and note.
 
 ## What the board shows
 
@@ -12,7 +12,7 @@ Plans stay in the browser. Each replan keeps the previous entry, stop, targets, 
 - Refresh prices requests Yahoo Finance chart data directly from the browser. Provider coverage and availability vary; unsupported or failed symbols are reported.
 - Price alerts are evaluated when prices are refreshed. They flag the five-day low and nearby or crossed levels on open plans.
 - Hidden symbols and plans are saved in this browser.
-- The Status only view shows each symbol's signal and tracks when it was updated in Exness. A symbol becomes ready to mark updated again after four hours; status and hidden symbols are saved locally and do not connect to Exness.
+- The Status only view shows each symbol's signal and tracks when it was updated in Exness. Configure its ready-again timer from 1 to 24 hours in Settings; status and hidden symbols are saved locally and do not connect to Exness.
 
 ## Run locally
 

@@ -31,9 +31,12 @@ export type Plan = {
 const KEY = "entry-desk-plans-v1";
 const HIDDEN_SYMBOLS_KEY = "entry-desk-hidden-symbols-v1";
 const PAIR_STATUS_KEY = "entry-desk-pair-status-v1";
+const STATUS_INTERVAL_KEY = "entry-desk-status-interval-hours-v1";
+const DEFAULT_STATUS_INTERVAL_HOURS = 4;
 const listeners = new Set<() => void>();
 const hiddenSymbolListeners = new Set<() => void>();
 const pairStatusListeners = new Set<() => void>();
+const statusIntervalListeners = new Set<() => void>();
 const EMPTY_PLANS: Plan[] = [];
 const EMPTY_HIDDEN_SYMBOLS: string[] = [];
 const EMPTY_PAIR_STATUSES: Record<string, string> = {};
@@ -43,6 +46,8 @@ let cachedHiddenRaw = "";
 let cachedHiddenSymbols: string[] = EMPTY_HIDDEN_SYMBOLS;
 let cachedPairStatusRaw = "";
 let cachedPairStatuses = EMPTY_PAIR_STATUSES;
+let cachedStatusIntervalRaw = "";
+let cachedStatusIntervalHours = DEFAULT_STATUS_INTERVAL_HOURS;
 
 function parsePlans(raw: string | null): Plan[] {
   if (!raw) return [];
@@ -149,6 +154,39 @@ export function savePairStatuses(statuses: Record<string, string>) {
   cachedPairStatusRaw = raw;
   cachedPairStatuses = statuses;
   pairStatusListeners.forEach((listener) => listener());
+}
+
+export function subscribeStatusInterval(listener: () => void) {
+  statusIntervalListeners.add(listener);
+  return () => statusIntervalListeners.delete(listener);
+}
+
+export function getStatusIntervalSnapshot(): number {
+  const raw = window.localStorage.getItem(STATUS_INTERVAL_KEY) ?? "";
+  if (raw !== cachedStatusIntervalRaw) {
+    cachedStatusIntervalRaw = raw;
+    const hours = Number(raw);
+    cachedStatusIntervalHours =
+      Number.isInteger(hours) && hours >= 1 && hours <= 24
+        ? hours
+        : DEFAULT_STATUS_INTERVAL_HOURS;
+  }
+  return cachedStatusIntervalHours;
+}
+
+export function getStatusIntervalServerSnapshot(): number {
+  return DEFAULT_STATUS_INTERVAL_HOURS;
+}
+
+export function saveStatusInterval(hours: number) {
+  if (!Number.isInteger(hours) || hours < 1 || hours > 24) {
+    throw new Error("Status interval must be between 1 and 24 hours.");
+  }
+  const raw = String(hours);
+  window.localStorage.setItem(STATUS_INTERVAL_KEY, raw);
+  cachedStatusIntervalRaw = raw;
+  cachedStatusIntervalHours = hours;
+  statusIntervalListeners.forEach((listener) => listener());
 }
 
 export function todayIso() {

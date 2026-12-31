@@ -33,13 +33,17 @@ import {
   getPairStatusesSnapshot,
   getPlansServerSnapshot,
   getPlansSnapshot,
+  getStatusIntervalServerSnapshot,
+  getStatusIntervalSnapshot,
   rewardRisk,
   saveHiddenSymbols,
   savePairStatuses,
   savePlans,
+  saveStatusInterval,
   subscribeHiddenSymbols,
   subscribePairStatuses,
   subscribePlans,
+  subscribeStatusInterval,
   todayIso,
   type Plan,
   type PlanStatus,
@@ -49,8 +53,6 @@ import {
 const STATUSES: PlanStatus[] = ["planned", "active", "closed", "cancelled"];
 const MAX_REFRESH_CONCURRENCY = 8;
 const HISTORY_DAYS = 5;
-const STATUS_REFRESH_INTERVAL_MS = 4 * 60 * 60 * 1000;
-
 type RefreshedQuote = {
   price: number;
   fiveDayLow: number;
@@ -156,6 +158,11 @@ export function Desk() {
     getPairStatusesSnapshot,
     getPairStatusesServerSnapshot,
   );
+  const statusIntervalHours = useSyncExternalStore(
+    subscribeStatusInterval,
+    getStatusIntervalSnapshot,
+    getStatusIntervalServerSnapshot,
+  );
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("All");
   const [scope, setScope] = useState("All");
@@ -167,6 +174,7 @@ export function Desk() {
   const [tab, setTab] = useState("today");
   const [pairStatusFilter, setPairStatusFilter] = useState("All");
   const [statusClock, setStatusClock] = useState(() => Date.now());
+  const [settingsMessage, setSettingsMessage] = useState("");
   const [quotes, setQuotes] = useState<Record<string, RefreshedQuote>>({});
   const [alerts, setAlerts] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -208,6 +216,12 @@ export function Desk() {
   );
 
   const today = todayIso();
+  const statusRefreshIntervalMs = statusIntervalHours * 60 * 60 * 1000;
+  const updatedFilterLabel = `Updated in last ${statusIntervalHours} ${statusIntervalHours === 1 ? "hour" : "hours"}`;
+  const statusIntervalOptions = Array.from({ length: 24 }, (_, index) => {
+    const hours = index + 1;
+    return `${hours} ${hours === 1 ? "hour" : "hours"}`;
+  });
   const todayPlans = plans.filter((p) => p.planDate === today && p.status !== "cancelled");
   const openPlans = plans.filter((p) => p.status === "planned" || p.status === "active");
   const visiblePlans = plans.filter((p) => {
@@ -319,6 +333,14 @@ export function Desk() {
     next[symbol] = now.toISOString();
     savePairStatuses(next);
     setStatusClock(now.getTime());
+  }
+
+  function updateStatusInterval(value: string) {
+    const hours = Number.parseInt(value, 10);
+    if (!Number.isInteger(hours) || hours < 1 || hours > 24) return;
+    saveStatusInterval(hours);
+    setPairStatusFilter("All");
+    setSettingsMessage(`Saved. Pairs are ready to update again after ${hours} ${hours === 1 ? "hour" : "hours"}.`);
   }
 
   async function refreshPrices() {
@@ -436,8 +458,8 @@ export function Desk() {
   const selected = bySymbol.get(draft.symbol);
   const statusRows = board.filter((row) => {
     const updatedAt = pairStatuses[row.symbol] ? Date.parse(pairStatuses[row.symbol]) : 0;
-    const recentlyUpdated = updatedAt > 0 && statusClock - updatedAt < STATUS_REFRESH_INTERVAL_MS;
-    if (pairStatusFilter === "Updated in last 4 hours") {
+    const recentlyUpdated = updatedAt > 0 && statusClock - updatedAt < statusRefreshIntervalMs;
+    if (pairStatusFilter === updatedFilterLabel) {
       return recentlyUpdated;
     }
     if (pairStatusFilter === "Ready to update") {
@@ -497,6 +519,7 @@ export function Desk() {
           <TabsTrigger value="board">Board</TabsTrigger>
           <TabsTrigger value="pair-status">Status only</TabsTrigger>
           <TabsTrigger value="plans">Plans</TabsTrigger>
+          <TabsTrigger value="settings">Settings</TabsTrigger>
         </TabsList>
 
         <TabsContent value="today" className="pt-4">
@@ -643,12 +666,12 @@ export function Desk() {
         <TabsContent value="pair-status" className="space-y-4 pt-4">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="max-w-2xl text-sm text-muted-foreground">
-              Track which pairs you updated in Exness. Each pair is ready to update again after four hours. Status is saved in this browser only.
+              Track which pairs you updated in Exness. The ready-again timer is configurable in Settings. Status is saved in this browser only.
             </p>
             <FilterSelect
               value={pairStatusFilter}
               onChange={setPairStatusFilter}
-              options={["All", "Ready to update", "Updated in last 4 hours"]}
+              options={["All", "Ready to update", updatedFilterLabel]}
               label="Pair status"
             />
           </div>
@@ -656,9 +679,9 @@ export function Desk() {
             {statusRows.map((row) => {
               const updatedAt = pairStatuses[row.symbol];
               const updatedTime = updatedAt ? Date.parse(updatedAt) : 0;
-              const elapsed = updatedTime ? statusClock - updatedTime : STATUS_REFRESH_INTERVAL_MS;
-              const recentlyUpdated = updatedTime > 0 && elapsed < STATUS_REFRESH_INTERVAL_MS;
-              const remainingMs = Math.max(0, STATUS_REFRESH_INTERVAL_MS - elapsed);
+              const elapsed = updatedTime ? statusClock - updatedTime : statusRefreshIntervalMs;
+              const recentlyUpdated = updatedTime > 0 && elapsed < statusRefreshIntervalMs;
+              const remainingMs = Math.max(0, statusRefreshIntervalMs - elapsed);
               const remainingMinutes = Math.ceil(remainingMs / 60_000);
               const remainingLabel = `${Math.floor(remainingMinutes / 60)}h ${remainingMinutes % 60}m`;
               const signalText = row.action
@@ -711,6 +734,31 @@ export function Desk() {
               <p className="text-sm text-muted-foreground">No pairs match this status filter.</p>
             ) : null}
           </div>
+        </TabsContent>
+
+        <TabsContent value="settings" className="space-y-4 pt-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Pair status reminder</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-sm text-muted-foreground">
+                Choose how long after marking a pair updated it becomes ready to update again. This preference is saved in this browser.
+              </p>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <div className="grid gap-1.5">
+                  <Label>Hours between updates</Label>
+                  <FilterSelect
+                    value={`${statusIntervalHours} ${statusIntervalHours === 1 ? "hour" : "hours"}`}
+                    onChange={updateStatusInterval}
+                    options={statusIntervalOptions}
+                    label="Hours between updates"
+                  />
+                </div>
+              </div>
+              {settingsMessage ? <p className="text-sm text-muted-foreground" role="status">{settingsMessage}</p> : null}
+            </CardContent>
+          </Card>
         </TabsContent>
 
         <TabsContent value="plans" className="space-y-4 pt-4">
